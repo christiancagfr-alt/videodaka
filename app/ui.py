@@ -19,6 +19,8 @@ from .core import (Store,Tracker,DEFAULTS,MIN_QUALIFYING_VIDEO_SECONDS,
 from .sync import sync_pending,sync_status_message,GoogleSheets
 from .downloads import DownloadDialog
 from .capture import CAPTURE_VIDEO_RECT_SCRIPT,seek_video_script
+from .playlists import Playlists
+from .classification import classify, CoverReader, engine
 from .security import safe_error,is_youtube_url,is_youtube_video_url,validate_sample,valid_video_id
 
 _BACKGROUND_WORKERS=set()
@@ -364,6 +366,16 @@ class Window(QMainWindow):
         dl.addStretch(); split.addWidget(dashboard); tabs.setParent(None)
         journal, jl=card('观看笔记  /  JOURNAL'); jl.addWidget(self.title); jl.addWidget(self.metrics); jl.addWidget(self.progress)
         cr=QHBoxLayout(); cr.addWidget(QLabel('分类')); cr.addWidget(self.category,1); cr.addWidget(refresh); jl.addLayout(cr)
+        self.category_hint=QLabel('未识别时请手动选择分类')
+        self.category_hint.setWordWrap(True)
+        jl.addWidget(self.category_hint)
+        self.category.lineEdit().textEdited.connect(self.manual_category)
+        self.category.activated.connect(self.manual_category)
+        self._category_locked=False
+        self._ocr_worker=None
+        self._ocr_engine=engine()
+        self._ocr_attempt=0
+        self._ocr_time=0
         self.reflection.setFixedHeight(75); jl.addWidget(self.reflection)
         self.completion_confirm_checkbox=QCheckBox('我已实际观看至少 95%（包括从记忆点续播）')
         self.completion_confirm_checkbox.setToolTip('勾选后按你的确认计入达标；软件仍会如实保存检测到的观看时长。')
@@ -420,16 +432,68 @@ class Window(QMainWindow):
         self.store.save_state('last:'+self.draft_scope(),self.tracker.video)
     def restore_draft(self,video):
         saved=self.store.load_state('draft:'+self.draft_scope()+':'+video)
+        if not isinstance(saved,dict): saved={}
+        category=saved.get('category')
+        category=category.strip() if isinstance(category,str) else ''
+        reflection=saved.get('reflection')
+        self._category_locked=False
+        self._ocr_attempt=0
+        self._ocr_time=0
         self.draft_loading=True; self.tracker=Tracker(); self.tracker.video=video
+        self.category.setCurrentText(category)
+        self.reflection.setPlainText(reflection if isinstance(reflection,str) else '')
+        self._category_locked=bool(self.category.currentText().strip())
+        self.category_hint.setText('已保留草稿分类' if self._category_locked else '未识别时请手动选择分类')
+        self.resume_position=None
         if saved:
-            try: self.tracker.restore(saved['tracker'])
+            try:
+                if not isinstance(saved.get('tracker'),dict) or saved['tracker'].get('video')!=video:
+                    raise ValueError('草稿视频不匹配')
+                self.tracker.restore(saved['tracker'])
             except (ValueError,TypeError,KeyError):
-                self.status.setText('保存的播放记录无效，已从头开始。'); self.draft_loading=False; self.resume_position=None; return
-            self.tracker.registered=self.tracker.registered or self.store.has_record(self.tracker.round_id)
-            self.category.setCurrentText(saved['category']); self.reflection.setPlainText(saved['reflection'])
-            self.resume_position=self.tracker.position
-        else: self.reflection.clear(); self.resume_position=None
+                self.status.setText('无法恢复播放进度，已保留本视频的分类和笔记。')
+            else:
+                self.tracker.registered=self.tracker.registered or self.store.has_record(self.tracker.round_id)
+                self.resume_position=self.tracker.position
         self.draft_loading=False
+    def manual_category(self,*args):
+        self._category_locked=True
+        self.category_hint.setText('已手动选择，当前视频不再自动修改')
+
+    def suggest_category(self,data):
+        if self._category_locked or data.get('adShowing') or self.tracker.registered: return
+        title=data.get('classificationTitle') or data.get('title','')
+        category=classify(title,data.get('channel',''))
+        if category:
+            self.category.setCurrentText(category)
+            self.category_hint.setText('根据频道自动选择' if category=='新时代报道' else '根据标题自动选择')
+            return
+        if self.category.currentText() or not self._ocr_engine or self._ocr_attempt>=3: return
+        if self._ocr_worker and self._ocr_worker.isRunning(): return
+        now=time.monotonic()
+        if now<self._ocr_time: return
+        frame=None
+        if self._ocr_attempt:
+            rect=data.get('videoRect')
+            if not self.browser.isVisible() or not isinstance(rect,list) or len(rect)!=4: return
+            if not all(isinstance(v,int) and abs(v)<20000 for v in rect): return
+            area=QRectF(*rect).toRect().intersected(self.browser.rect())
+            if area.width()<160 or area.height()<90: return
+            frame=self.browser.grab(area).toImage()
+        self._ocr_attempt+=1
+        self._ocr_time=now+5
+        worker=CoverReader(data['id'],frame)
+        self._ocr_worker=worker
+        worker.result.connect(self.cover_category)
+        retain_background_worker(worker)
+        worker.start()
+
+    def cover_category(self,key,source,category):
+        if self._category_locked or self.category.currentText() or self.tracker.registered: return
+        if key!=self.current_page_video_id() or key!=self.tracker.video: return
+        self.category.setCurrentText(category)
+        self.category_hint.setText('根据'+source+'文字自动选择')
+
     def screenshot(self):
         self.capture_video_frame(automatic=False)
     def capture_scheduled_screenshot(self):
@@ -588,6 +652,17 @@ class Window(QMainWindow):
         # Quick log goes beside the full-height browser, rather than below it.
         ll.removeWidget(journal); split.addWidget(journal); journal.setMinimumWidth(290); journal.setMaximumWidth(370); self.quicklog=journal
         self.reflection.setMinimumHeight(120); self.reflection.setMaximumHeight(220); jl.addStretch(1)
+        controls=QHBoxLayout()
+        self.list_button=QPushButton('我的播放列表')
+        self.list_next=QPushButton('下一条')
+        self.list_stop=QPushButton('退出顺播')
+        for button in (self.list_button,self.list_next,self.list_stop): controls.addWidget(button)
+        jl.addLayout(controls)
+        self.playlists=Playlists(self)
+        self.list_button.clicked.connect(self.playlists.show)
+        self.list_next.clicked.connect(self.playlists.advance)
+        self.list_stop.clicked.connect(self.playlists.stop)
+        self.browser.urlChanged.connect(self.playlist_navigation)
         split.setSizes([1000,320]); self.browser.setMinimumHeight(0)
         ll.removeItem(nav); nav.setParent(None)
         self.player_nav=QWidget(); self.player_nav.setLayout(nav); ll.insertWidget(0,self.player_nav)
@@ -837,6 +912,9 @@ class Window(QMainWindow):
         self.browser.page().allow_local_demo=True
         self.browser.setHtml('<html><body style="background:#132338;color:#e1ecef;font:22px sans-serif;padding:70px"><h1>静心 · 本地演示</h1><p>先验证登记与成长数据，再连接你的表格。</p><p>示例视频为 100 秒，已观看 95 秒。</p><p>点击右侧登记按钮即可查看本地模拟同步结果。</p></body></html>')
         self.tracker=Tracker(); self.tracker.video='local-demo'; self.tracker.title='每日灵修 · 本地示例'; self.tracker.duration=100; self.tracker.intervals=[(0,95)]; self.show_tracking()
+    def playlist_navigation(self, url):
+        if self.playlists.active and self.current_page_video_id()!=self.playlists.active:
+            self.playlists.stop()
     def poll(self):
         if self.tracker.video=='local-demo' and self.browser.url().scheme() not in ('http','https'): return
         if not is_youtube_url(self.browser.url().toString()): self.submit.setEnabled(False); return
@@ -853,10 +931,16 @@ class Window(QMainWindow):
             data=json.loads(result) if result else None
             if not is_youtube_url(self.browser.url().toString()): self.submit.setEnabled(False); return
             data=validate_sample(data)
+            if data and data['id']!=self.current_page_video_id(): return
             if data and data['id']!=self.tracker.video:
                 self.manual_register_pending=False; self.completion_confirm_checkbox.setChecked(False)
                 self.completion_confirm_checkbox.setVisible(False); self.submit.setText(self.registration_button_text())
                 self.save_draft(); self.restore_draft(data['id'])
+            if data: self.suggest_category(data)
+            if data and self.playlists.active==data['id'] and self.playlists.starting:
+                self.resume_position=None
+                self.playlists.sample(data)
+                return
             if data and self.resume_position is not None:
                 position=self.resume_position
                 if data['duration']>0:
@@ -864,6 +948,10 @@ class Window(QMainWindow):
                     self.browser.page().runJavaScript(seek_video_script(position))
                 return
             self.tracker.sample(data)
+            if data and self.playlists.active and data.get('ended') and not data.get('adShowing'):
+                self.show_tracking(refresh_aggregates=False)
+                self.playlists.sample(data)
+                return
             if data or self.current_video_is_registerable():
                 # Progress only needs a light paint twice per second; rescanning
                 # all saved records and recalculating tree statistics on every

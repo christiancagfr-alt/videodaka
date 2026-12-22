@@ -65,6 +65,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     window.reflection.setPlainText('保留草稿'); window.category.setCurrentText('诗歌'); window.save_draft()
     window.restore_draft('test'); assert window.tracker.watched==42 and window.resume_position==55
     assert window.reflection.toPlainText()=='保留草稿' and window.category.currentText()=='诗歌'
+    for saved_category,expected in [('电影','电影'),('   ','诗歌舞蹈')]:
+        window.store.save_state('draft:'+window.draft_scope()+':song',dict(
+            tracker=dict(video='song',duration=274,intervals=[[270,275]]),
+            category=saved_category,reflection='本视频笔记'))
+        window.restore_draft('song')
+        window.suggest_category(dict(id='song',title='基督教會歌曲《神要求人都認識在肉身的神》【詩歌MV】'))
+        assert window.category.currentText()==expected and window.reflection.toPlainText()=='本视频笔记'
+        assert window.resume_position is None and window.tracker.watched==0
+    window.restore_draft('test')
     window.tracker.reset(); tracker=window.tracker; tracker.video='abcdefghijk'; tracker.title='记忆点续播测试'; tracker.duration=1800; tracker.intervals=[(0,22.7)]
     window.category.setCurrentText('诗歌')
     with patch.object(window,'current_page_video_id',return_value='abcdefghijk'):

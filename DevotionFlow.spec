@@ -11,6 +11,12 @@ if sys.platform=='win32':
         Path(sys.base_prefix),Path(sys.base_prefix)/'DLLs',system/'System32',system))
 datas=[(str(root/'app/probe.js'),'app'),(str(root/'assets/devotionflow.svg'),'assets'),(str(root/'assets/devotionflow.png'),'assets')]
 binaries=[]
+if sys.platform == 'win32':
+    ocr = Path(os.environ['ProgramFiles'])/'Tesseract-OCR'
+    if (ocr/'tesseract.exe').is_file():
+        datas += [(str(p),'ocr') for p in [ocr/'tesseract.exe', *ocr.glob('*.dll')]]
+        datas += [(str(ocr/'tessdata'/name),'ocr/tessdata') for name in ('chi_sim.traineddata','chi_tra.traineddata')]
+        datas += [(str(p),'ocr/doc') for p in (ocr/'doc').glob('*') if p.is_file()]
 hiddenimports=[]
 for package in ('yt_dlp','yt_dlp_ejs','keyring'):
     package_data,package_binaries,package_imports=collect_all(package)
@@ -30,5 +36,5 @@ collection=COLLECT(exe,a.binaries,a.datas,strip=False,upx=False,name='DevotionFl
 if sys.platform=='darwin':
     app=BUNDLE(collection,name='DevotionFlow.app',bundle_identifier='app.devotionflow.desktop',
                icon=str(root/'assets/devotionflow.icns'),
-               info_plist={'CFBundleShortVersionString':'0.2.14','CFBundleVersion':'16',
+               info_plist={'CFBundleShortVersionString':'0.2.17','CFBundleVersion':'19',
                            'NSHighResolutionCapable':True})
