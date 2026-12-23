@@ -150,10 +150,12 @@ def growth_size(nutrition_days):
     return round(.3+.7*mature+1.3*decades,3)
 
 class Tracker:
+    _pending_duration=None
     """Unique played intervals per viewing session; seeks and repeated segments do not inflate coverage."""
     def __init__(self):
         self.video=''; self.title=''; self.duration=0.; self.intervals=[]; self.last=None; self.registered=False; self.round_id=str(uuid.uuid4()); self.position=0; self.ad_showing=False
     def reset(self):
+        self._pending_duration=None
         self.intervals=[]; self.last=None; self.registered=False; self.round_id=str(uuid.uuid4()); self.position=0; self.ad_showing=False
     def snapshot(self):
         return dict(video=self.video,title=self.title,duration=self.duration,intervals=self.intervals,registered=self.registered,round_id=self.round_id,position=self.position)
@@ -171,21 +173,45 @@ class Tracker:
             if key in value: setattr(self,key,value[key])
         # JSON restores interval pairs as lists; normalize them so new tuple spans
         # can be sorted and merged safely after playback resumes.
-        self.intervals=[(float(start),float(end)) for start,end in spans]
+        self.intervals=self.merge_intervals(spans)
         self.last=None
+    @staticmethod
+    def merge_intervals(spans):
+        merged=[]
+        for a,b in sorted((float(a),float(b)) for a,b in spans):
+            if b<=a: continue
+            if merged and a<=merged[-1][1]: merged[-1]=(merged[-1][0],max(b,merged[-1][1]))
+            else: merged.append((a,b))
+        return merged
     def can_auto_register(self,operator,category):
         return bool(not self.registered and self.video and self.video!='local-demo' and self.duration>0 and self.watched/self.duration>=.95 and operator.strip() and category.strip())
     @property
     def watched(self):
-        return sum(b-a for a,b in self.intervals)
+        return min(self.duration,math.fsum(b-a for a,b in self.intervals))
     def sample(self, s):
         if not s or not s.get('id'):
             self.last=None; return
         if s['id'] != self.video:
-            self.video=s['id']; self.reset()
-        self.title=s.get('title',''); self.duration=float(s.get('duration',0))
-        if not math.isfinite(self.duration): self.duration=0
+            self.video=s['id']; self.reset(); self.duration=0
+        self.title=s.get('title','')
         self.ad_showing=bool(s.get('adShowing',False))
+        duration=float(s.get('duration',0))
+        if not math.isfinite(duration) or duration<=0 or (self.ad_showing and self.duration>0):
+            self._pending_duration=None
+            self.last=None
+            return
+        if self.duration and abs(duration-self.duration)>1:
+            if self._pending_duration is None or abs(duration-self._pending_duration)>1:
+                self._pending_duration=duration
+                self.last=None
+                return
+        self._pending_duration=None
+        if self.duration and duration < self.duration-1:
+            # A different media stream cannot establish coverage of this video.
+            self.intervals=[]; self.last=None
+        elif duration<self.duration:
+            self.intervals=self.merge_intervals((a,min(b,duration)) for a,b in self.intervals)
+        self.duration=duration
         p=float(s['position']); now=float(s['clock'])
         # Arm a fresh round only on a replay near the beginning, never on ads
         # or a stationary completed frame. Restored completed drafts work too.
@@ -193,15 +219,10 @@ class Tracker:
                 and not s.get('seeking') and self.duration>0
                 and p<=min(5.,self.duration*.05)):
             self.reset()
-        if self.last and self.duration > 0:
+        if self.last and not self.ad_showing and self.duration > 0:
             old=self.last; dt=(now-old['clock'])/1000; delta=p-old['position']
             if old['playing'] and s['playing'] and not s.get('seeking') and not old.get('seeking') and 0<dt<=2 and 0<delta<=dt*old.get('rate',1)+.35:
-                spans=sorted(self.intervals+[(max(0,old['position']),min(p,self.duration))]); merged=[]
-                for a,b in spans:
-                    if b<=a: continue
-                    if merged and a<=merged[-1][1]: merged[-1]=(merged[-1][0],max(b,merged[-1][1]))
-                    else: merged.append((a,b))
-                self.intervals=merged
+                self.intervals=self.merge_intervals(self.intervals+[(max(0,old['position']),min(p,self.duration))])
         self.last=None if self.ad_showing else s
         self.position=p
 

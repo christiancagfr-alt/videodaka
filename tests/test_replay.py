@@ -2,6 +2,22 @@ import unittest
 from app.core import Tracker
 
 class ReplayTests(unittest.TestCase):
+    def test_duration_changes_do_not_inflate_progress(self):
+        t=Tracker(); t.video='video'; t.duration=3000; t.intervals=[(0,2854)]
+        for extra in [dict(duration=0),dict(duration=15,adShowing=True)]:
+            self.sample(t,0,1000,**extra)
+            self.assertEqual((t.duration,t.watched),(3000,2854))
+        self.sample(t,1,1500,duration=15)
+        self.sample(t,2854,1800,duration=3000)
+        self.assertEqual(t.watched,2854)
+        self.sample(t,1,2000,duration=1452)
+        self.sample(t,1,2500,duration=1452)
+        self.assertFalse(t.can_auto_register('name','category'))
+        self.assertEqual(t.watched,0)
+        t.intervals=[(0,1451.9)]
+        self.sample(t,1451,3000,duration=1451.8)
+        restored=Tracker(); restored.restore(t.snapshot())
+        self.assertEqual(restored.watched,1451.8)
     def sample(self,t,p,clock,**extra):
         t.sample(dict(id='video',title='Video',duration=100,position=p,clock=clock,
                       playing=True,seeking=False,rate=1,adShowing=False) | extra)
