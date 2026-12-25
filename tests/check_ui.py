@@ -65,6 +65,11 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     window.reflection.setPlainText('保留草稿'); window.category.setCurrentText('诗歌'); window.save_draft()
     window.restore_draft('test'); assert window.tracker.watched==42 and window.resume_position==55
     assert window.reflection.toPlainText()=='保留草稿' and window.category.currentText()=='诗歌'
+    for registered,position in [(True,96),(False,100)]:
+        window.store.save_state('draft:'+window.draft_scope()+':replay',dict(
+            tracker=dict(video='replay',duration=100,position=position,registered=registered)))
+        window.restore_draft('replay')
+        assert window.resume_position==0
     for saved_category,expected in [('电影','电影'),('   ','诗歌舞蹈')]:
         window.store.save_state('draft:'+window.draft_scope()+':song',dict(
             tracker=dict(video='song',duration=274,intervals=[[270,275]]),

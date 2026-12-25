@@ -454,7 +454,9 @@ class Window(QMainWindow):
                 self.status.setText('无法恢复播放进度，已保留本视频的分类和笔记。')
             else:
                 self.tracker.registered=self.tracker.registered or self.store.has_record(self.tracker.round_id)
-                self.resume_position=self.tracker.position
+                t=self.tracker
+                at_end=t.duration>0 and t.position>=max(t.duration*.95,t.duration-3)
+                self.resume_position=0 if t.registered or at_end else t.position
         self.draft_loading=False
     def manual_category(self,*args):
         self._category_locked=True
@@ -943,11 +945,13 @@ class Window(QMainWindow):
                 return
             if data and self.resume_position is not None:
                 position=self.resume_position
-                if data['duration']>0:
+                if data['duration']>0 and not data.get('adShowing') and data.get('ready',True):
                     self.resume_position=None
-                    self.browser.page().runJavaScript(seek_video_script(position))
+                    self.browser.page().runJavaScript(seek_video_script(position,replay=position==0))
                 return
             self.tracker.sample(data)
+            if data and self.playlists.active and not data.get('ended'):
+                self.playlists.sample(data)
             if data and self.playlists.active and data.get('ended') and not data.get('adShowing'):
                 self.show_tracking(refresh_aggregates=False)
                 self.playlists.sample(data)

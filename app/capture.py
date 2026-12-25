@@ -13,8 +13,13 @@ CAPTURE_VIDEO_RECT_SCRIPT = r'''(function () {
  } catch(error) { return JSON.stringify({captureError:'exception',message:String(error)}); }
 })()'''
 
-def seek_video_script(position):
-    """Resume the current YouTube video without changing its play/pause state."""
+def seek_video_script(position, replay=False):
+    """Keep pause state on resume, explicitly start a replay."""
     position=float(position)
     if not math.isfinite(position) or position<0: raise ValueError('Invalid resume position')
-    return f'''(function(){{var video=document.querySelector('video');if(video)video.currentTime={position!r};}})()'''
+    play='video.play().catch(()=>{});' if replay else ''
+    return f'''(function(){{
+      if(document.querySelector('.ad-showing')) return;
+      var video=document.querySelector('#movie_player video.html5-main-video') || document.querySelector('video');
+      if(video){{video.currentTime={position!r};{play}}}
+    }})()'''

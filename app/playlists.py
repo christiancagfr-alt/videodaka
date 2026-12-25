@@ -231,6 +231,7 @@ class Playlists(QDialog):
             settings.setAttribute(QWebEngineSettings.PlaybackRequiresUserGesture, False)
         self.active = self.items[i]['id']
         self.starting = True
+        self.started_playing = False
         self.draw(i)
         self.hide()
         self.owner.select_page(0)
@@ -264,5 +265,8 @@ class Playlists(QDialog):
                     v.play().catch(() => {});
                   }
                 })()""")
-        elif not self.starting and data.get('ended') is True:
+        elif not self.starting and data.get('playing') and not data.get('seeking') and not data.get('ended'):
+            self.started_playing = True
+        elif not self.starting and self.started_playing and data.get('ended') is True:
+            self.started_playing = False
             self.advance()
